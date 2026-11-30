@@ -76,14 +76,11 @@
   <header class="h-[46px] px-4 flex items-center justify-between sticky top-0 z-30 bg-white border-b border-slate-200 shadow-sm flex-shrink-0">
     <div class="flex items-center gap-3">
       <a href="/" title="Ana Sayfaya Dön" class="text-base md:text-lg font-black text-amber-600 hover:text-amber-500 transition flex items-center gap-1.5 tracking-tight">
-        <span>🍕</span> DELI NAPOLITAN
+        <span>🍕</span> DELI MUTFAK
       </a>
-      <span class="text-[11px] font-bold text-slate-700 uppercase tracking-wider bg-slate-100 px-2 py-0.5 rounded-md border border-slate-300">
-        Mutfak Fırın
-      </span>
       <div class="flex items-center gap-1.5 bg-emerald-50 border border-emerald-300 px-2.5 py-0.5 rounded-full text-emerald-800 text-[11px] font-bold shadow-xs">
         <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-        <span id="sync-status">Adisyo Canlı</span>
+        <span id="sync-status">--:--:--</span>
       </div>
     </div>
 
@@ -867,12 +864,10 @@
 
       const statusEl = document.getElementById('sync-status');
       if (statusEl) {
-        const kitchenCount = serverOrders.filter(o => 
-          !kitchenDismissedOrders.has(getOrderDismissKey(o)) && 
-          (o.isBreadRequest || (o.pizzas && o.pizzas.length > 0) || (o.salads && o.salads.length > 0))
-        ).length;
-        const syncTime = data.lastSyncTime || 'Canlı';
-        statusEl.textContent = `Adisyo Canlı (${kitchenCount} Masa • ${syncTime})`;
+        const syncTime = (data.lastSyncTime && data.lastSyncTime !== 'Canlı')
+          ? data.lastSyncTime
+          : new Date().toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        statusEl.textContent = syncTime;
       }
 
       // KORUMA 4: KISMİ VERİ KORUMASI (SADECE sunucu Adisyo ile henüz HİÇ senkronize olmamışsa)
