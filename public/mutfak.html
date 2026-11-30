@@ -146,11 +146,11 @@
       }
     }
 
-    function renderDailyPizzaBadge() {
+    function renderDailyPizzaBadge(serverCount) {
       const el = document.getElementById('daily-pizza-count');
       if (!el) return;
       const total = Object.values(dailyPizzaState.items || {}).reduce((acc, q) => acc + (Number(q) || 0), 0);
-      el.textContent = total;
+      el.textContent = Math.max(total, Number(serverCount) || 0);
     }
 
     function loadDailyPizzaState() {
@@ -174,13 +174,13 @@
     }
 
     function updateDailyPizzaCounter(data, rawServerOrders) {
-      const today = getTodayIstanbulKey();
+      const today = (data && data.dailyPizzaDate) ? String(data.dailyPizzaDate) : getTodayIstanbulKey();
       if (dailyPizzaState.date !== today) {
         dailyPizzaState = { date: today, items: {} };
       }
 
       let changed = false;
-      if (data && Array.isArray(data.dailyPizzaItems) && (!data.dailyPizzaDate || data.dailyPizzaDate === today)) {
+      if (data && Array.isArray(data.dailyPizzaItems)) {
         data.dailyPizzaItems.forEach(it => {
           if (!it || !it.id) return;
           const pid = String(it.id);
@@ -195,13 +195,7 @@
       if (Array.isArray(rawServerOrders)) {
         rawServerOrders.forEach(o => {
           if (!o || o.isBreadRequest) return;
-          const oDay = o.insertDate ? (() => {
-            try {
-              let s = String(o.insertDate);
-              if (!s.includes('+') && !s.includes('Z')) s += '+03:00';
-              return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(new Date(s));
-            } catch (e) { return today; }
-          })() : today;
+          const oDay = o.insertDate ? String(o.insertDate).slice(0, 10) : today;
           if (oDay !== today) return;
           (o.pizzas || []).forEach(p => {
             if (!p || !p.id) return;
@@ -220,7 +214,7 @@
           localStorage.setItem('deli_mutfak_daily_pizzas', JSON.stringify(dailyPizzaState));
         } catch (e) {}
       }
-      renderDailyPizzaBadge();
+      renderDailyPizzaBadge(data && data.dailyPizzaCount);
     }
 
     loadDailyPizzaState();
