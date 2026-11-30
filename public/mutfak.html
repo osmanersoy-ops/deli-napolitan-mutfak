@@ -134,6 +134,32 @@
     const renderedCardIds = new Set();
     const kitchenDismissedOrders = new Set();
     const dismissedBreadSet = new Set();
+    const kitchenReadyPids = new Set();
+
+    // Sadece mutfak ekranında kırmızıya alınan pizza ID'lerini yükle
+    try {
+      const savedKitchenReady = localStorage.getItem('deli_mutfak_ready_pids');
+      if (savedKitchenReady) {
+        JSON.parse(savedKitchenReady).forEach(id => {
+          if (id != null && String(id).trim()) kitchenReadyPids.add(String(id));
+        });
+      }
+    } catch (e) {}
+
+    // SADECE MUTFAK EKRANINDA PİZZAYI KIRMIZI TRANSPARAN YAP (Servis ekranına KESİNLİKLE etki etmez!)
+    function toggleKitchenPizzaReady(pid) {
+      const sPid = String(pid);
+      if (kitchenReadyPids.has(sPid)) {
+        kitchenReadyPids.delete(sPid);
+      } else {
+        kitchenReadyPids.add(sPid);
+      }
+      try {
+        localStorage.setItem('deli_mutfak_ready_pids', JSON.stringify([...kitchenReadyPids]));
+      } catch (e) {}
+      lastRenderSignature = computeOrdersSignature(orders);
+      renderOrders();
+    }
 
     function getOrderDismissKey(order) {
       if (!order) return '';
@@ -378,7 +404,7 @@
         })
         .map(o => {
           if (o.isBreadRequest) return `bread_${o.id}_${o.tableName}`;
-          const readySig = (o.pizzas || []).map(p => `${p.id}:${p.isReady ? 1 : 0}:${p.note || ''}`).join(',');
+          const readySig = (o.pizzas || []).map(p => `${p.id}:${p.isReady ? 1 : 0}:${kitchenReadyPids.has(String(p.id)) ? 1 : 0}:${p.note || ''}`).join(',');
           const saladSig = (o.salads || []).map(s => `${s.id}:${s.isReady ? 1 : 0}:${s.note || ''}`).join(',');
           return `${o.id}_${o.dismissKey || ''}_${o.tableName || ''}_${readySig}_${saladSig}_${o.orderNote || ''}`;
         }).join('|');
@@ -405,7 +431,7 @@
       let grandTotalPizzas = 0;
       kitchenOrders.forEach(o => {
         if (!o.isBreadRequest) {
-          const pending = (o.pizzas || []).filter(p => !p.isReady).length;
+          const pending = (o.pizzas || []).filter(p => !p.isReady && !kitchenReadyPids.has(String(p.id))).length;
           grandTotalPizzas += pending;
         }
       });
@@ -552,12 +578,15 @@
             <div class="p-2 space-y-1.5 flex-1 overflow-y-auto bg-white">
               ${(order.pizzas || []).map((pizza) => {
                 const isReady = pizza.isReady;
+                const isKitchenReady = !isReady && kitchenReadyPids.has(String(pizza.id));
 
                 return `
                   <div class="py-1.5 px-2.5 rounded-lg border transition-all flex items-start gap-2.5 ${
                     isReady 
                       ? 'bg-emerald-50/70 border-emerald-300' 
-                      : 'bg-slate-50/70 border-slate-200 hover:border-slate-300'
+                      : isKitchenReady
+                        ? 'bg-red-500/15 border-red-400/70'
+                        : 'bg-slate-50/70 border-slate-200 hover:border-slate-300'
                   }">
                     
                     <!-- ADET KUTUSU: 1x kaldırıldı, sadece 2x ve üzeri çoklu adetlerde fırıncıya uyarı olarak gösterilir -->
@@ -565,17 +594,19 @@
                       <span class="text-sm md:text-base font-black px-2 py-0.5 rounded-md flex-shrink-0 leading-none ${
                         isReady 
                           ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 line-through' 
-                          : 'bg-amber-100 text-amber-950 border border-amber-300'
+                          : isKitchenReady
+                            ? 'bg-red-100 text-red-900 border border-red-300'
+                            : 'bg-amber-100 text-amber-950 border border-amber-300'
                       }">
                         ${pizza.qty}x
                       </span>
                     ` : ''}
 
-                    <!-- PİZZA İSMİ VE NOTLAR -->
+                    <!-- PİZZA İSMİ, HAZIR BUTONU VE NOTLAR -->
                     <div class="min-w-0 flex-1">
                       <div class="flex items-center justify-between gap-1.5">
                         <span class="text-sm md:text-base font-black leading-snug block truncate whitespace-nowrap ${
-                          isReady ? 'text-slate-400 line-through' : 'text-slate-950'
+                          isReady ? 'text-slate-400 line-through' : isKitchenReady ? 'text-red-950' : 'text-slate-950'
                         }" title="${pizza.name}">
                           ${pizza.name}
                         </span>
@@ -584,7 +615,23 @@
                           <span class="text-[10px] font-black uppercase tracking-wider px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 flex-shrink-0">
                             ✓ Çıktı
                           </span>
-                        ` : ''}
+                        ` : isKitchenReady ? `
+                          <button
+                            onclick="toggleKitchenPizzaReady('${pizza.id}')"
+                            title="Mutfak hazır işaretini geri al"
+                            class="px-2 py-0.5 rounded-md text-[11px] font-black bg-red-600 hover:bg-red-700 text-white border border-red-700/40 shadow-2xs active:scale-95 transition flex-shrink-0 cursor-pointer"
+                          >
+                            ✓ Hazır
+                          </button>
+                        ` : `
+                          <button
+                            onclick="toggleKitchenPizzaReady('${pizza.id}')"
+                            title="Sadece mutfak ekranında hazır işaretle (kırmızı yap)"
+                            class="px-2.5 py-0.5 rounded-md text-[11px] font-black bg-white hover:bg-red-50 text-slate-700 hover:text-red-700 border border-slate-300 hover:border-red-300 shadow-2xs active:scale-95 transition flex-shrink-0 cursor-pointer"
+                          >
+                            Hazır
+                          </button>
+                        `}
                       </div>
 
                       <!-- ÖZEL PİZZA NOTU (1 Metreden Uyaran Belirgin Kırmızı Kutu) -->
@@ -798,6 +845,24 @@
         try {
           localStorage.setItem('deli_mutfak_dismissed', JSON.stringify([...kitchenDismissedOrders]));
         } catch (e) {}
+
+        // Kapanmış siparişlerin mutfak içi kırmızı pizza hafızasını da temizle
+        const activePizzaIds = new Set();
+        rawServerOrders.forEach(o => {
+          (o.pizzas || []).forEach(p => activePizzaIds.add(String(p.id)));
+        });
+        let kitchenReadyChanged = false;
+        kitchenReadyPids.forEach(pid => {
+          if (!activePizzaIds.has(pid)) {
+            kitchenReadyPids.delete(pid);
+            kitchenReadyChanged = true;
+          }
+        });
+        if (kitchenReadyChanged) {
+          try {
+            localStorage.setItem('deli_mutfak_ready_pids', JSON.stringify([...kitchenReadyPids]));
+          } catch (e) {}
+        }
       }
 
       const statusEl = document.getElementById('sync-status');
