@@ -82,6 +82,10 @@
         <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
         <span id="sync-status">--:--:--</span>
       </div>
+      <div title="Bugün satılan toplam pizza adedi (gece yarısı sıfırlanır)" class="flex items-center gap-1 bg-amber-50 border border-amber-300 px-2.5 py-0.5 rounded-full text-amber-900 text-[11px] font-black shadow-xs">
+        <span>🍕</span>
+        <span>Bugün: <span id="daily-pizza-count">0</span></span>
+      </div>
     </div>
 
     <!-- Kontroller -->
@@ -132,6 +136,94 @@
     const kitchenDismissedOrders = new Set();
     const dismissedBreadSet = new Set();
     const kitchenReadyPids = new Set();
+    let dailyPizzaState = { date: '', items: {} };
+
+    function getTodayIstanbulKey() {
+      try {
+        return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(new Date());
+      } catch (e) {
+        return new Date().toISOString().slice(0, 10);
+      }
+    }
+
+    function renderDailyPizzaBadge() {
+      const el = document.getElementById('daily-pizza-count');
+      if (!el) return;
+      const total = Object.values(dailyPizzaState.items || {}).reduce((acc, q) => acc + (Number(q) || 0), 0);
+      el.textContent = total;
+    }
+
+    function loadDailyPizzaState() {
+      const today = getTodayIstanbulKey();
+      try {
+        const raw = localStorage.getItem('deli_mutfak_daily_pizzas');
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.date === today && parsed.items && typeof parsed.items === 'object') {
+            dailyPizzaState = parsed;
+            renderDailyPizzaBadge();
+            return;
+          }
+        }
+      } catch (e) {}
+      dailyPizzaState = { date: today, items: {} };
+      try {
+        localStorage.setItem('deli_mutfak_daily_pizzas', JSON.stringify(dailyPizzaState));
+      } catch (e) {}
+      renderDailyPizzaBadge();
+    }
+
+    function updateDailyPizzaCounter(data, rawServerOrders) {
+      const today = getTodayIstanbulKey();
+      if (dailyPizzaState.date !== today) {
+        dailyPizzaState = { date: today, items: {} };
+      }
+
+      let changed = false;
+      if (data && Array.isArray(data.dailyPizzaItems) && (!data.dailyPizzaDate || data.dailyPizzaDate === today)) {
+        data.dailyPizzaItems.forEach(it => {
+          if (!it || !it.id) return;
+          const pid = String(it.id);
+          const qty = Math.max(1, Number(it.qty) || 1);
+          if (dailyPizzaState.items[pid] !== qty) {
+            dailyPizzaState.items[pid] = qty;
+            changed = true;
+          }
+        });
+      }
+
+      if (Array.isArray(rawServerOrders)) {
+        rawServerOrders.forEach(o => {
+          if (!o || o.isBreadRequest) return;
+          const oDay = o.insertDate ? (() => {
+            try {
+              let s = String(o.insertDate);
+              if (!s.includes('+') && !s.includes('Z')) s += '+03:00';
+              return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(new Date(s));
+            } catch (e) { return today; }
+          })() : today;
+          if (oDay !== today) return;
+          (o.pizzas || []).forEach(p => {
+            if (!p || !p.id) return;
+            const pid = String(p.id);
+            const qty = Math.max(1, Number(p.qty) || 1);
+            if (dailyPizzaState.items[pid] !== qty) {
+              dailyPizzaState.items[pid] = qty;
+              changed = true;
+            }
+          });
+        });
+      }
+
+      if (changed) {
+        try {
+          localStorage.setItem('deli_mutfak_daily_pizzas', JSON.stringify(dailyPizzaState));
+        } catch (e) {}
+      }
+      renderDailyPizzaBadge();
+    }
+
+    loadDailyPizzaState();
 
     // Sadece mutfak ekranında kırmızıya alınan pizza ID'lerini yükle
     try {
@@ -761,6 +853,7 @@
       }
 
       const rawServerOrders = Array.isArray(data.orders) ? data.orders : [];
+      updateDailyPizzaCounter(data, rawServerOrders);
       // 3 saatten (180 dakika) eski veya kapatılmış ekmek taleplerini filtrele
       const serverOrders = rawServerOrders.filter(o => {
         if (getOrderSeconds(o) >= 10800) return false;

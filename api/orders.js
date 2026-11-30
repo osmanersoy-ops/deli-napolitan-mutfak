@@ -23,6 +23,8 @@ const unreadyMap = new Map(); // pid -> timestamp
 let internalBreadRequests = [];
 const dismissedBreadIds = new Set();
 const preparedOrderIds = new Set();
+let dailyPizzaState = { date: '', items: {} };
+let lastCompletedFetchTime = 0;
 
 const CACHE_FILE = '/tmp/kds_cached_orders.json';
 const READY_FILE = '/tmp/kds_ready.json';
@@ -30,6 +32,64 @@ const LAST_CALL_FILE = '/tmp/kds_last_call.json';
 const BREAD_FILE = '/tmp/kds_bread_requests.json';
 const DISMISSED_BREAD_FILE = '/tmp/kds_dismissed_bread.json';
 const PREPARED_FILE = '/tmp/kds_prepared_orders.json';
+const DAILY_PIZZAS_FILE = '/tmp/kds_daily_pizzas.json';
+const LAST_COMPLETED_CALL_FILE = '/tmp/kds_last_completed_call.json';
+
+function getIstanbulDateKey(dateInput) {
+  try {
+    let dt;
+    if (!dateInput) {
+      dt = new Date();
+    } else {
+      let s = String(dateInput);
+      if (!s.includes('+') && !s.includes('Z')) s += '+03:00';
+      dt = new Date(s);
+    }
+    if (isNaN(dt.getTime())) return '';
+    return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Istanbul' }).format(dt);
+  } catch (e) {
+    return '';
+  }
+}
+
+function loadDailyPizzas() {
+  const today = getIstanbulDateKey();
+  try {
+    if (fs.existsSync(DAILY_PIZZAS_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(DAILY_PIZZAS_FILE, 'utf8'));
+      if (parsed && parsed.date === today && parsed.items && typeof parsed.items === 'object') {
+        dailyPizzaState = parsed;
+        return;
+      }
+    }
+  } catch (e) {}
+  if (dailyPizzaState.date !== today) {
+    dailyPizzaState = { date: today, items: {} };
+  }
+}
+
+function saveDailyPizzas() {
+  try {
+    fs.writeFileSync(DAILY_PIZZAS_FILE, JSON.stringify(dailyPizzaState), 'utf8');
+  } catch (e) {}
+}
+
+function getLastCompletedCallTime() {
+  try {
+    if (fs.existsSync(LAST_COMPLETED_CALL_FILE)) {
+      const val = Number(fs.readFileSync(LAST_COMPLETED_CALL_FILE, 'utf8'));
+      if (val > 0) return val;
+    }
+  } catch (e) {}
+  return lastCompletedFetchTime || 0;
+}
+
+function setLastCompletedCallTime(ts) {
+  lastCompletedFetchTime = ts;
+  try {
+    fs.writeFileSync(LAST_COMPLETED_CALL_FILE, String(ts), 'utf8');
+  } catch (e) {}
+}
 
 function loadPreparedOrders() {
   try {
@@ -486,9 +546,77 @@ async function fetchFromAdisyo(force = false) {
   return cachedOrders;
 }
 
+function recordOrderPizzasForToday(order) {
+  if (!order || order.isBreadRequest || !Array.isArray(order.products)) return false;
+  const statusStr = normalizeTurkish(order.status || '');
+  if (statusStr.includes('iptal')) return false;
+
+  const today = getIstanbulDateKey();
+  if (dailyPizzaState.date !== today) {
+    dailyPizzaState = { date: today, items: {} };
+  }
+
+  const orderDay = getIstanbulDateKey(order.insertDate);
+  if (orderDay !== today) return false;
+
+  let changed = false;
+  for (const p of order.products) {
+    if (!p || !p.id) continue;
+    if (isPizzaProduct(p)) {
+      const pid = String(p.id);
+      const qty = Math.max(1, parseInt(p.quantity || 1, 10));
+      if (dailyPizzaState.items[pid] !== qty) {
+        dailyPizzaState.items[pid] = qty;
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+async function fetchCompletedPizzasIfDue() {
+  loadDailyPizzas();
+  const now = Date.now();
+  const lastCall = getLastCompletedCallTime();
+  if (now - lastCall < 60000) return;
+
+  setLastCompletedCallTime(now);
+  try {
+    const res = await fetch(`${ADISYO_BASE_URL}/CompletedOrders`, {
+      headers: {
+        'x-api-key': ADISYO_API_KEY,
+        'x-api-secret': ADISYO_API_SECRET,
+        'x-api-consumer': ADISYO_API_CONSUMER,
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (Deli-Napolitan-Kitchen-Display)'
+      }
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    const list = Array.isArray(data.orders) ? data.orders : (Array.isArray(data.data) ? data.data : []);
+    let changed = false;
+    for (const ord of list) {
+      if (recordOrderPizzasForToday(ord)) {
+        changed = true;
+      }
+    }
+    if (changed) saveDailyPizzas();
+  } catch (e) {}
+}
+
 function getOrdersPayload() {
   loadDiskCache();
   loadBreadRequests();
+  loadDailyPizzas();
+
+  let dailyChanged = false;
+  cachedOrders.forEach(o => {
+    if (recordOrderPizzasForToday(o)) dailyChanged = true;
+  });
+  if (dailyChanged) saveDailyPizzas();
+
+  const dailyPizzaItems = Object.entries(dailyPizzaState.items).map(([id, qty]) => ({ id, qty }));
+  const dailyPizzaCount = dailyPizzaItems.reduce((acc, it) => acc + (Number(it.qty) || 0), 0);
 
   const formattedAdisyo = cachedOrders
     .map(formatOrder)
@@ -505,6 +633,9 @@ function getOrdersPayload() {
     count: allOrders.length,
     rawCount: cachedOrders.length,
     breadCount: activeBreads.length,
+    dailyPizzaDate: dailyPizzaState.date,
+    dailyPizzaCount,
+    dailyPizzaItems,
     preparedOrderIds: Array.from(preparedOrderIds),
     dismissedBreadIds: Array.from(dismissedBreadIds),
     readyProductIds: Array.from(readyProductIds),
@@ -867,6 +998,7 @@ module.exports = async function handler(req, res) {
   // ==========================================
   if (action === 'sync-now') {
     await fetchFromAdisyo(true);
+    await fetchCompletedPizzasIfDue();
     return res.status(200).json(getOrdersPayload());
   }
 
@@ -878,6 +1010,7 @@ module.exports = async function handler(req, res) {
   if (now - lastCall >= 35000) {
     await fetchFromAdisyo(false);
   }
+  await fetchCompletedPizzasIfDue();
 
   const payload = getOrdersPayload();
 
