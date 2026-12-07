@@ -125,6 +125,12 @@
     </div>
   </main>
 
+  <!-- EN ALTTA İNCE SATIR: SERVİS EDİLEMEYEN PİZZALAR -->
+  <div id="out-of-stock-bar" class="hidden px-4 py-1 bg-rose-50 border-t border-rose-300 text-rose-900 text-xs font-bold flex items-center gap-2 flex-shrink-0">
+    <span class="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black uppercase tracking-wider flex-shrink-0">🚫 Servis Dışı Pizzalar</span>
+    <span id="out-of-stock-list" class="truncate text-rose-950 font-extrabold"></span>
+  </div>
+
   <script>
     let orders = [];
     let previousOrderIds = new Set();
@@ -633,8 +639,25 @@
 
     let consecutiveZeroCount = 0;
 
+    function renderOutOfStockBar(pizzas) {
+      const bar = document.getElementById('out-of-stock-bar');
+      const listEl = document.getElementById('out-of-stock-list');
+      if (!bar || !listEl) return;
+      if (Array.isArray(pizzas) && pizzas.length > 0) {
+        listEl.textContent = pizzas.join(', ');
+        bar.classList.remove('hidden');
+      } else {
+        listEl.textContent = '';
+        bar.classList.add('hidden');
+      }
+    }
+
     function processOrdersData(data) {
       if (!data) return;
+
+      if (Array.isArray(data.outOfStockPizzas)) {
+        renderOutOfStockBar(data.outOfStockPizzas);
+      }
 
       if (Array.isArray(data.preparedOrderIds)) {
         data.preparedOrderIds.forEach(id => dismissedOrders.add(String(id)));

@@ -57,6 +57,21 @@
       animation: card-fade-out 0.3s ease-out forwards;
       pointer-events: none;
     }
+    @keyframes soft-red-pulse {
+      0%, 100% {
+        background-color: rgba(239, 68, 68, 0.14);
+        border-color: rgba(239, 68, 68, 0.55);
+        color: #991b1b;
+      }
+      50% {
+        background-color: rgba(239, 68, 68, 0.32);
+        border-color: rgba(220, 38, 38, 0.85);
+        color: #7f1d1d;
+      }
+    }
+    .out-of-stock-active {
+      animation: soft-red-pulse 2.4s ease-in-out infinite;
+    }
     ::-webkit-scrollbar {
       height: 6px;
       width: 6px;
@@ -86,6 +101,15 @@
         <span>🍕</span>
         <span>Bugün: <span id="daily-pizza-count">0</span></span>
       </div>
+      <button
+        id="btn-out-of-stock"
+        onclick="openOutOfStockModal()"
+        title="Geçici olarak servis edilemeyen pizzaları işaretle"
+        class="flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black border transition active:scale-95 cursor-pointer bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-300 shadow-xs"
+      >
+        <span>🚫</span>
+        <span id="btn-out-of-stock-text">Servis Dışı</span>
+      </button>
     </div>
 
     <!-- Kontroller -->
@@ -125,6 +149,39 @@
       <p class="text-sm text-slate-500 mt-1">Yeni sipariş girildiğinde sol başta anında belirecektir.</p>
     </div>
   </main>
+
+  <!-- SERVİS DIŞI PİZZA SEÇİM POPUP'I -->
+  <div id="out-of-stock-modal" class="hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
+      <div class="px-5 py-3.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+        <div>
+          <h3 class="text-base md:text-lg font-black text-slate-900 flex items-center gap-2">
+            <span>🚫</span> Servis Dışı Pizzalar
+          </h3>
+          <p class="text-xs text-slate-500 font-medium mt-0.5">Geçici olarak servis edilemeyen pizzaları işaretleyin; Servis ekranının altında görüntülenecektir.</p>
+        </div>
+        <button onclick="closeOutOfStockModal()" class="w-8 h-8 rounded-full bg-slate-200 hover:bg-slate-300 text-slate-700 font-black text-sm flex items-center justify-center cursor-pointer">✕</button>
+      </div>
+
+      <div id="oos-pizza-grid" class="p-4 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 gap-2 flex-1">
+        <div class="col-span-full text-center py-8 text-slate-400 text-sm font-bold">Pizzalar yükleniyor...</div>
+      </div>
+
+      <div class="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
+        <button onclick="clearOutOfStockSelection()" class="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-bold cursor-pointer">
+          Tümünü Temizle
+        </button>
+        <div class="flex items-center gap-2">
+          <button onclick="closeOutOfStockModal()" class="px-4 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-xs font-bold cursor-pointer">
+            İptal
+          </button>
+          <button onclick="saveOutOfStockSelection()" class="px-5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-black shadow-sm cursor-pointer">
+            Kaydet ve Bildir
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <script>
     let soundEnabled = true;
@@ -218,6 +275,143 @@
     }
 
     loadDailyPizzaState();
+
+    // ==========================================
+    // SERVİS DIŞI PİZZA YÖNETİMİ (Yalnızca Mutfak & Servis Arası)
+    // ==========================================
+    let outOfStockState = { updatedAt: 0, pizzas: [] };
+    let cachedPizzaMenu = [];
+    let draftOutOfStockSet = new Set();
+
+    try {
+      const savedOos = localStorage.getItem('deli_mutfak_out_of_stock');
+      if (savedOos) {
+        const parsed = JSON.parse(savedOos);
+        if (parsed && Array.isArray(parsed.pizzas)) {
+          outOfStockState = {
+            updatedAt: Number(parsed.updatedAt) || 0,
+            pizzas: parsed.pizzas.map(p => String(p).trim()).filter(Boolean)
+          };
+        }
+      }
+    } catch (e) {}
+
+    function updateOutOfStockButton() {
+      const btn = document.getElementById('btn-out-of-stock');
+      const txt = document.getElementById('btn-out-of-stock-text');
+      if (!btn || !txt) return;
+      const count = outOfStockState.pizzas.length;
+      if (count > 0) {
+        btn.classList.add('out-of-stock-active');
+        btn.classList.remove('bg-slate-100', 'hover:bg-slate-200', 'text-slate-700', 'border-slate-300');
+        txt.textContent = `Servis Dışı (${count})`;
+      } else {
+        btn.classList.remove('out-of-stock-active');
+        btn.classList.add('bg-slate-100', 'hover:bg-slate-200', 'text-slate-700', 'border-slate-300');
+        txt.textContent = 'Servis Dışı';
+      }
+    }
+    updateOutOfStockButton();
+
+    function renderOutOfStockModalGrid() {
+      const grid = document.getElementById('oos-pizza-grid');
+      if (!grid) return;
+      if (!cachedPizzaMenu || cachedPizzaMenu.length === 0) {
+        grid.innerHTML = '<div class="col-span-full text-center py-8 text-slate-400 text-sm font-bold">Pizza listesi alınamadı.</div>';
+        return;
+      }
+      grid.innerHTML = cachedPizzaMenu.map(name => {
+        const isSelected = draftOutOfStockSet.has(name);
+        const safeName = name.replace(/'/g, "\\'");
+        return `
+          <button
+            type="button"
+            onclick="toggleOutOfStockDraft('${safeName}')"
+            class="px-3 py-2.5 rounded-xl border text-left transition flex items-center justify-between gap-2 cursor-pointer ${
+              isSelected
+                ? 'bg-rose-500/15 border-rose-500 text-rose-950 font-black shadow-2xs'
+                : 'bg-white hover:bg-slate-50 border-slate-200 text-slate-800 font-bold'
+            }"
+          >
+            <span class="text-xs md:text-sm truncate">${name}</span>
+            <span class="w-5 h-5 rounded-md flex items-center justify-center text-xs flex-shrink-0 ${
+              isSelected ? 'bg-rose-600 text-white' : 'bg-slate-100 text-slate-400 border border-slate-300'
+            }">
+              ${isSelected ? '✓' : ''}
+            </span>
+          </button>
+        `;
+      }).join('');
+    }
+
+    function toggleOutOfStockDraft(name) {
+      if (draftOutOfStockSet.has(name)) {
+        draftOutOfStockSet.delete(name);
+      } else {
+        draftOutOfStockSet.add(name);
+      }
+      renderOutOfStockModalGrid();
+    }
+
+    function clearOutOfStockSelection() {
+      draftOutOfStockSet.clear();
+      renderOutOfStockModalGrid();
+    }
+
+    async function openOutOfStockModal() {
+      const modal = document.getElementById('out-of-stock-modal');
+      const grid = document.getElementById('oos-pizza-grid');
+      draftOutOfStockSet = new Set(outOfStockState.pizzas || []);
+      if (modal) modal.classList.remove('hidden');
+
+      if (cachedPizzaMenu.length > 0) {
+        renderOutOfStockModalGrid();
+      } else if (grid) {
+        grid.innerHTML = '<div class="col-span-full text-center py-8 text-slate-400 text-sm font-bold">Pizzalar yükleniyor...</div>';
+      }
+
+      try {
+        const res = await fetch('/api/orders?action=get-pizza-menu&_t=' + Date.now(), { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          if (Array.isArray(data.menu) && data.menu.length > 0) {
+            cachedPizzaMenu = data.menu;
+          }
+          if (Array.isArray(data.outOfStockPizzas) && (Number(data.outOfStockUpdatedAt) || 0) > (outOfStockState.updatedAt || 0)) {
+            outOfStockState = { updatedAt: Number(data.outOfStockUpdatedAt) || 0, pizzas: data.outOfStockPizzas };
+            draftOutOfStockSet = new Set(outOfStockState.pizzas);
+            updateOutOfStockButton();
+          }
+          renderOutOfStockModalGrid();
+        }
+      } catch (e) {
+        if (cachedPizzaMenu.length > 0) renderOutOfStockModalGrid();
+      }
+    }
+
+    function closeOutOfStockModal() {
+      const modal = document.getElementById('out-of-stock-modal');
+      if (modal) modal.classList.add('hidden');
+    }
+
+    async function saveOutOfStockSelection() {
+      const selected = Array.from(draftOutOfStockSet);
+      outOfStockState = { updatedAt: Date.now(), pizzas: selected };
+      try {
+        localStorage.setItem('deli_mutfak_out_of_stock', JSON.stringify(outOfStockState));
+      } catch (e) {}
+      updateOutOfStockButton();
+      closeOutOfStockModal();
+
+      try {
+        await fetch('/api/orders?action=set-out-of-stock', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pizzas: selected })
+        });
+      } catch (e) {}
+      setTimeout(syncOrders, 250);
+    }
 
     // Sadece mutfak ekranında kırmızıya alınan pizza ID'lerini yükle
     try {
@@ -814,6 +1008,17 @@
     function processOrdersData(data) {
       if (!data) return;
 
+      if (Array.isArray(data.outOfStockPizzas)) {
+        const srvTs = Number(data.outOfStockUpdatedAt) || 0;
+        if (srvTs > (outOfStockState.updatedAt || 0)) {
+          outOfStockState = { updatedAt: srvTs, pizzas: data.outOfStockPizzas };
+          try {
+            localStorage.setItem('deli_mutfak_out_of_stock', JSON.stringify(outOfStockState));
+          } catch (e) {}
+          updateOutOfStockButton();
+        }
+      }
+
       if (Array.isArray(data.preparedOrderIds)) {
         let preparedChanged = false;
         data.preparedOrderIds.forEach(id => {
@@ -1001,6 +1206,9 @@
         const headers = { 'Cache-Control': 'no-cache', 'Pragma': 'no-cache' };
         if (activeBread.length > 0) {
           headers['x-bread-requests'] = encodeURIComponent(JSON.stringify(activeBread));
+        }
+        if (outOfStockState && outOfStockState.updatedAt > 0) {
+          headers['x-out-of-stock'] = encodeURIComponent(JSON.stringify(outOfStockState));
         }
         const res = await fetch('/api/orders?_t=' + Date.now(), {
           cache: 'no-store',

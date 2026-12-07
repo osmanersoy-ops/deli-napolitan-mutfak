@@ -25,6 +25,8 @@ const dismissedBreadIds = new Set();
 const preparedOrderIds = new Set();
 let dailyPizzaState = { date: '', items: {} };
 let lastCompletedFetchTime = 0;
+let outOfStockState = { updatedAt: 0, pizzas: [] };
+let pizzaMenuCache = { ts: 0, items: [] };
 
 const CACHE_FILE = '/tmp/kds_cached_orders.json';
 const READY_FILE = '/tmp/kds_ready.json';
@@ -34,6 +36,45 @@ const DISMISSED_BREAD_FILE = '/tmp/kds_dismissed_bread.json';
 const PREPARED_FILE = '/tmp/kds_prepared_orders.json';
 const DAILY_PIZZAS_FILE = '/tmp/kds_daily_pizzas.json';
 const LAST_COMPLETED_CALL_FILE = '/tmp/kds_last_completed_call.json';
+const OUT_OF_STOCK_FILE = '/tmp/kds_out_of_stock.json';
+const PIZZA_MENU_FILE = '/tmp/kds_pizza_menu.json';
+
+function loadOutOfStock() {
+  try {
+    if (fs.existsSync(OUT_OF_STOCK_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(OUT_OF_STOCK_FILE, 'utf8'));
+      if (parsed && Array.isArray(parsed.pizzas)) {
+        outOfStockState = {
+          updatedAt: Number(parsed.updatedAt) || 0,
+          pizzas: parsed.pizzas.map(p => String(p).trim()).filter(Boolean)
+        };
+      }
+    }
+  } catch (e) {}
+}
+
+function saveOutOfStock() {
+  try {
+    fs.writeFileSync(OUT_OF_STOCK_FILE, JSON.stringify(outOfStockState), 'utf8');
+  } catch (e) {}
+}
+
+function loadPizzaMenu() {
+  try {
+    if (fs.existsSync(PIZZA_MENU_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(PIZZA_MENU_FILE, 'utf8'));
+      if (parsed && Array.isArray(parsed.items)) {
+        pizzaMenuCache = { ts: Number(parsed.ts) || 0, items: parsed.items };
+      }
+    }
+  } catch (e) {}
+}
+
+function savePizzaMenu() {
+  try {
+    fs.writeFileSync(PIZZA_MENU_FILE, JSON.stringify(pizzaMenuCache), 'utf8');
+  } catch (e) {}
+}
 
 function getIstanbulDateKey(dateInput) {
   try {
@@ -604,10 +645,36 @@ async function fetchCompletedPizzasIfDue() {
   } catch (e) {}
 }
 
+// Satışta olan aktif pizzalar (Güncel menü sırası)
+const ACTIVE_PIZZA_MENU = [
+  'Margherita',
+  'Margherita v2',
+  'Marinara',
+  'Marinara v2',
+  'Diavola',
+  'Üç Peynirli',
+  'Kremalı İsli Üç Peynirli',
+  'Ispanak Krema Izgara Kabak',
+  'Trüf Krema Mantar',
+  'Ragu alla Bolonez',
+  'Biftek Stroganoff',
+  'Kasap Sucuk',
+  'Dana Kaburga Roka Pesto',
+  'Acı Reçel Dana Brisket',
+  'Antep Pesto Dana Mortadella',
+  'Sote Karides',
+  'Dana Dil Füme'
+];
+
+async function fetchPizzaMenu() {
+  return ACTIVE_PIZZA_MENU;
+}
+
 function getOrdersPayload() {
   loadDiskCache();
   loadBreadRequests();
   loadDailyPizzas();
+  loadOutOfStock();
 
   let dailyChanged = false;
   cachedOrders.forEach(o => {
@@ -636,6 +703,8 @@ function getOrdersPayload() {
     dailyPizzaDate: dailyPizzaState.date,
     dailyPizzaCount,
     dailyPizzaItems,
+    outOfStockPizzas: outOfStockState.pizzas,
+    outOfStockUpdatedAt: outOfStockState.updatedAt,
     preparedOrderIds: Array.from(preparedOrderIds),
     dismissedBreadIds: Array.from(dismissedBreadIds),
     readyProductIds: Array.from(readyProductIds),
@@ -650,7 +719,7 @@ function getOrdersPayload() {
 module.exports = async function handler(req, res) {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-ready-ids, x-bread-requests');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, x-ready-ids, x-bread-requests, x-out-of-stock');
 
   // Anti-cache & edge protection (Ekranların önbelleğe takılmasını engelle)
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -678,6 +747,25 @@ module.exports = async function handler(req, res) {
           }
         });
         if (changed) saveBreadRequests();
+      }
+    } catch (e) {}
+  }
+
+  // Multi-container servis dışı pizza senkronizasyonu
+  loadOutOfStock();
+  const clientOosHeader = req.headers['x-out-of-stock'];
+  if (clientOosHeader) {
+    try {
+      const incomingOos = JSON.parse(decodeURIComponent(clientOosHeader));
+      if (incomingOos && Array.isArray(incomingOos.pizzas)) {
+        const incTs = Number(incomingOos.updatedAt) || 0;
+        if (incTs > (outOfStockState.updatedAt || 0)) {
+          outOfStockState = {
+            updatedAt: incTs,
+            pizzas: incomingOos.pizzas.map(p => String(p).trim()).filter(Boolean)
+          };
+          saveOutOfStock();
+        }
       }
     } catch (e) {}
   }
@@ -884,6 +972,38 @@ module.exports = async function handler(req, res) {
       saveBreadRequests();
     }
     return res.status(200).json({ success: true, ...getOrdersPayload() });
+  }
+
+  // ==========================================
+  // 1.6. SERVİS DIŞI PİZZA YÖNETİMİ (Sadece Mutfak & Servis Arası - Asla Adisyo'ya Gitmez!)
+  // ==========================================
+  if (action === 'get-pizza-menu') {
+    loadOutOfStock();
+    const forceRefresh = req.query?.force === '1';
+    const menu = await fetchPizzaMenu(forceRefresh);
+    return res.status(200).json({
+      success: true,
+      menu,
+      outOfStockPizzas: outOfStockState.pizzas,
+      outOfStockUpdatedAt: outOfStockState.updatedAt
+    });
+  }
+
+  if (action === 'set-out-of-stock') {
+    loadOutOfStock();
+    const incoming = Array.isArray(body.pizzas) ? body.pizzas : [];
+    const cleanPizzas = Array.from(new Set(incoming.map(p => String(p).trim()).filter(Boolean)));
+    outOfStockState = {
+      updatedAt: Date.now(),
+      pizzas: cleanPizzas
+    };
+    saveOutOfStock();
+    return res.status(200).json({
+      success: true,
+      outOfStockPizzas: outOfStockState.pizzas,
+      outOfStockUpdatedAt: outOfStockState.updatedAt,
+      ...getOrdersPayload()
+    });
   }
 
   // ==========================================
