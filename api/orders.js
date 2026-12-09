@@ -27,6 +27,8 @@ let dailyPizzaState = { date: '', items: {} };
 let lastCompletedFetchTime = 0;
 let outOfStockState = { updatedAt: 0, pizzas: [] };
 let pizzaMenuCache = { ts: 0, items: [] };
+let ciroRecentBridge = { ts: 0, orders: [] };
+let ciroCompletedBridge = { ts: 0, orders: [] };
 
 const CACHE_FILE = '/tmp/kds_cached_orders.json';
 const READY_FILE = '/tmp/kds_ready.json';
@@ -38,6 +40,8 @@ const DAILY_PIZZAS_FILE = '/tmp/kds_daily_pizzas.json';
 const LAST_COMPLETED_CALL_FILE = '/tmp/kds_last_completed_call.json';
 const OUT_OF_STOCK_FILE = '/tmp/kds_out_of_stock.json';
 const PIZZA_MENU_FILE = '/tmp/kds_pizza_menu.json';
+const CIRO_RECENT_FILE = '/tmp/kds_ciro_recent.json';
+const CIRO_COMPLETED_FILE = '/tmp/kds_ciro_completed.json';
 
 function loadOutOfStock() {
   try {
@@ -542,6 +546,9 @@ async function fetchFromAdisyo(force = false) {
     try { data = JSON.parse(text); } catch (e) {}
 
     if (response.ok && Array.isArray(data.data)) {
+      ciroRecentBridge = { ts: Date.now(), orders: data.data };
+      try { fs.writeFileSync(CIRO_RECENT_FILE, JSON.stringify(ciroRecentBridge), 'utf8'); } catch (e) {}
+
       // Sadece son 3 saat içinde açılmış canlı siparişleri al (dünden kalanları süpür)
       const nowTs = Date.now();
       cachedOrders = data.data.filter(o => {
@@ -635,6 +642,8 @@ async function fetchCompletedPizzasIfDue() {
     if (!res.ok) return;
     const data = await res.json();
     const list = Array.isArray(data.orders) ? data.orders : (Array.isArray(data.data) ? data.data : []);
+    ciroCompletedBridge = { ts: Date.now(), orders: list };
+    try { fs.writeFileSync(CIRO_COMPLETED_FILE, JSON.stringify(ciroCompletedBridge), 'utf8'); } catch (e) {}
     let changed = false;
     for (const ord of list) {
       if (recordOrderPizzasForToday(ord)) {
@@ -972,6 +981,35 @@ module.exports = async function handler(req, res) {
       saveBreadRequests();
     }
     return res.status(200).json({ success: true, ...getOrdersPayload() });
+  }
+
+  // ==========================================
+  // 1.55. CİRO UYGULAMASI İÇ KÖPRÜSÜ (Adisyo Kotası Harcamadan 50ms'de Önbellek Paylaşımı)
+  // ==========================================
+  if (action === 'ciro-bridge') {
+    const bridgeKey = String(req.headers['x-ciro-bridge-key'] || '').trim();
+    if (bridgeKey !== ADISYO_API_SECRET) {
+      return res.status(401).json({ ok: false });
+    }
+    if (!ciroRecentBridge.ts) {
+      try {
+        if (fs.existsSync(CIRO_RECENT_FILE)) ciroRecentBridge = JSON.parse(fs.readFileSync(CIRO_RECENT_FILE, 'utf8'));
+      } catch (e) {}
+    }
+    if (!ciroCompletedBridge.ts) {
+      try {
+        if (fs.existsSync(CIRO_COMPLETED_FILE)) ciroCompletedBridge = JSON.parse(fs.readFileSync(CIRO_COMPLETED_FILE, 'utf8'));
+      } catch (e) {}
+    }
+    if (Date.now() - getLastAdisyoCallTime() >= 35000) {
+      await fetchFromAdisyo(false);
+    }
+    await fetchCompletedPizzasIfDue();
+    return res.status(200).json({
+      ok: true,
+      recent: ciroRecentBridge,
+      completed: ciroCompletedBridge
+    });
   }
 
   // ==========================================
