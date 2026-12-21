@@ -29,6 +29,7 @@ let outOfStockState = { updatedAt: 0, pizzas: [] };
 let pizzaMenuCache = { ts: 0, items: [] };
 let ciroRecentBridge = { ts: 0, orders: [] };
 let ciroCompletedBridge = { ts: 0, orders: [] };
+let ciroPaidVault = {}; // orderId -> { ts, order } (Gün Sonu sonrası RecentOrders silinse bile TOKEN POS ödenmiş fişleri 48 saat korur)
 
 const CACHE_FILE = '/tmp/kds_cached_orders.json';
 const READY_FILE = '/tmp/kds_ready.json';
@@ -42,6 +43,50 @@ const OUT_OF_STOCK_FILE = '/tmp/kds_out_of_stock.json';
 const PIZZA_MENU_FILE = '/tmp/kds_pizza_menu.json';
 const CIRO_RECENT_FILE = '/tmp/kds_ciro_recent.json';
 const CIRO_COMPLETED_FILE = '/tmp/kds_ciro_completed.json';
+const CIRO_PAID_VAULT_FILE = '/tmp/kds_ciro_paid_vault.json';
+
+function loadCiroPaidVault() {
+  try {
+    if (Object.keys(ciroPaidVault).length === 0 && fs.existsSync(CIRO_PAID_VAULT_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(CIRO_PAID_VAULT_FILE, 'utf8'));
+      if (parsed && typeof parsed === 'object') ciroPaidVault = parsed;
+    }
+  } catch (e) {}
+}
+
+function recordPaidOrdersToCiroVault(rawList) {
+  if (!Array.isArray(rawList) || rawList.length === 0) return;
+  loadCiroPaidVault();
+  const now = Date.now();
+  const cutoff = now - (48 * 3600 * 1000);
+  let changed = false;
+
+  for (const [k, entry] of Object.entries(ciroPaidVault)) {
+    if (!entry || (Number(entry.ts) || 0) < cutoff) {
+      delete ciroPaidVault[k];
+      changed = true;
+    }
+  }
+
+  for (const raw of rawList) {
+    if (!raw || raw.id == null) continue;
+    const stId = Number(raw.statusId) || 0;
+    if (stId === 6 || raw.orderCancelReason) continue;
+    const tot = Number(raw.orderTotal) || 0;
+    const paidSum = Array.isArray(raw.payments)
+      ? raw.payments.reduce((s, p) => s + (Number(p?.amount) || 0), 0)
+      : 0;
+    const isClosedOrPaid = stId === 5 || stId === 7 || Boolean(raw.closedDate) || (tot > 0 && paidSum >= tot - 0.5);
+    if (isClosedOrPaid && Array.isArray(raw.products) && raw.products.length > 0) {
+      ciroPaidVault[String(raw.id)] = { ts: now, order: raw };
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    try { fs.writeFileSync(CIRO_PAID_VAULT_FILE, JSON.stringify(ciroPaidVault), 'utf8'); } catch (e) {}
+  }
+}
 
 function loadOutOfStock() {
   try {
@@ -548,6 +593,7 @@ async function fetchFromAdisyo(force = false) {
     if (response.ok && Array.isArray(data.data)) {
       ciroRecentBridge = { ts: Date.now(), orders: data.data };
       try { fs.writeFileSync(CIRO_RECENT_FILE, JSON.stringify(ciroRecentBridge), 'utf8'); } catch (e) {}
+      recordPaidOrdersToCiroVault(data.data);
 
       // Sadece son 3 saat içinde açılmış canlı siparişleri al (dünden kalanları süpür)
       const nowTs = Date.now();
@@ -850,6 +896,11 @@ module.exports = async function handler(req, res) {
         );
 
         if (isFinished) {
+          const prevKnown = cachedOrders.find(o => o.id === orderId);
+          if (statusId !== 6 && !statusStr.includes('iptal')) {
+            const mergedFinished = prevKnown ? { ...prevKnown, ...incoming, products: incoming.products || prevKnown.products } : incoming;
+            recordPaidOrdersToCiroVault([mergedFinished]);
+          }
           cachedOrders = cachedOrders.filter(o => o.id !== orderId);
           try {
             fs.writeFileSync(CACHE_FILE, JSON.stringify(cachedOrders), 'utf8');
@@ -1001,6 +1052,7 @@ module.exports = async function handler(req, res) {
         if (fs.existsSync(CIRO_COMPLETED_FILE)) ciroCompletedBridge = JSON.parse(fs.readFileSync(CIRO_COMPLETED_FILE, 'utf8'));
       } catch (e) {}
     }
+    loadCiroPaidVault();
     if (Date.now() - getLastAdisyoCallTime() >= 35000) {
       await fetchFromAdisyo(false);
     }
@@ -1008,7 +1060,8 @@ module.exports = async function handler(req, res) {
     return res.status(200).json({
       ok: true,
       recent: ciroRecentBridge,
-      completed: ciroCompletedBridge
+      completed: ciroCompletedBridge,
+      paidVault: Object.values(ciroPaidVault).map(v => v.order).filter(Boolean)
     });
   }
 
